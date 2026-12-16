@@ -63,8 +63,9 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
     fun isMediaPage(url: String?): Boolean {
         val u = (url ?: "").lowercase()
         return u.contains("youtube.com/watch") || u.contains("youtu.be/") || u.contains("youtube.com/shorts/") ||
-                u.contains("/video") || u.contains("facebook.com/reel") || u.contains("instagram.com/reel") ||
-                u.contains("instagram.com/p/") || u.contains("dailymotion.com/video") || u.contains("vimeo.com/") ||
+                u.contains("/video") || u.contains("facebook.com/reel") || u.contains("facebook.com/stories") ||
+                u.contains("/stories/") || u.contains("instagram.com/reel") || u.contains("instagram.com/p/") ||
+                u.contains("instagram.com/stories") || u.contains("dailymotion.com/video") || u.contains("vimeo.com/") ||
                 u.endsWith(".mp4") || u.endsWith(".mp3") || u.endsWith(".m4a") || u.endsWith(".webm") ||
                 u.endsWith(".pdf") || u.endsWith(".apk") || u.endsWith(".zip")
     }
@@ -79,9 +80,10 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
         // common direct media CDNs / patterns
         if (u.contains("googlevideo.com/videoplayback")) return true
         if (u.contains(".cdninstagram.com/")) return true
-        if (u.contains("fbcdn.net/") && (u.contains(".mp4") || u.contains("video"))) return true
+        if (u.contains("fbcdn.net/") && (u.contains(".mp4") || u.contains("video") || u.contains("/v/"))) return true
         if (u.contains("video.twimg.com/") || u.contains("twimg.com/ext_tw_video")) return true
-        if (u.contains("/video/") && (u.contains(".mp4") || u.contains("mime=video"))) return true
+        if (u.contains("/video/") && (u.contains(".mp4") || u.contains("mime=video") || u.contains("bytestart"))) return true
+        if ((u.contains("facebook.com") || u.contains("fbcdn")) && u.contains("mp4")) return true
         return false
     }
 
@@ -89,9 +91,12 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
         val u = (url ?: "").lowercase()
         val clean = u.substringBefore('?').substringBefore('#')
         return clean.endsWith(".mp4") || clean.endsWith(".webm") || clean.endsWith(".mkv") || clean.endsWith(".m4a") || clean.endsWith(".mp3") ||
-                u.contains(".cdninstagram.com/") || (u.contains("fbcdn.net/") && u.contains("video")) ||
+                u.contains(".cdninstagram.com/") ||
+                (u.contains("fbcdn.net/") && (u.contains("video") || u.contains(".mp4") || u.contains("/v/"))) ||
+                (u.contains("video.") && u.contains("fbcdn")) ||
                 u.contains("video.twimg.com/") || u.contains("twimg.com/ext_tw_video") ||
-                (u.contains("mime=video") && u.contains("http"))
+                (u.contains("mime=video") && u.contains("http")) ||
+                (u.contains(".mp4") && (u.contains("fbcdn") || u.contains("cdninstagram") || u.contains("tiktokcdn")))
     }
 
     fun isProtectedStreamingSite(url: String?): Boolean {
@@ -267,7 +272,29 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                               document.querySelectorAll('audio').forEach(function(a){ add(a.currentSrc); add(a.src); a.querySelectorAll('source').forEach(function(s){ add(s.src); }); });
                               var og=document.querySelector('meta[property="og:video:secure_url"]')||document.querySelector('meta[property="og:video:url"]')||document.querySelector('meta[property="og:video"]');
                               if(og) add(og.getAttribute('content'));
-                              return JSON.stringify(out.slice(0,15));
+                              // FB/IG sometimes expose playable URLs in inline scripts/JSON
+                              try {
+                                var html = document.documentElement ? (document.documentElement.innerHTML || '') : '';
+                                var patterns = [
+                                  /"playable_url_quality_hd":"([^"]+)"/g,
+                                  /"playable_url":"([^"]+)"/g,
+                                  /"browser_native_hd_url":"([^"]+)"/g,
+                                  /"browser_native_sd_url":"([^"]+)"/g,
+                                  /"hd_src":"([^"]+)"/g,
+                                  /"sd_src":"([^"]+)"/g,
+                                  /"video_url":"([^"]+)"/g,
+                                  /"src":"(https:[^"]+?\.mp4[^"]*)"/g,
+                                  /property="og:video"[^>]+content="([^"]+)"/g
+                                ];
+                                function unesc(u){
+                                  return (u||'').split('\\/').join('/').split('\\u0026').join('&').split('\\u0025').join('%').split('&amp;').join('&');
+                                }
+                                patterns.forEach(function(re){
+                                  var m; var n=0;
+                                  while((m=re.exec(html)) && n<12){ n++; add(unesc(m[1]||'')); }
+                                });
+                              } catch(e) {}
+                              return JSON.stringify(out.slice(0,20));
                             })()"""
                             webViewRef.value?.evaluateJavascript(js) { raw ->
                                 val cleaned = raw?.trim()?.removePrefix(""")?.removeSuffix(""")?.replace("\\"", """).orEmpty()
