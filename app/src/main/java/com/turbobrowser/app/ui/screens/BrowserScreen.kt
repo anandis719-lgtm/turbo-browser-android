@@ -296,8 +296,13 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                               } catch(e) {}
                               return JSON.stringify(out.slice(0,20));
                             })()"""
-                            webViewRef.value?.evaluateJavascript(js) { raw ->
-                                val cleaned = raw?.trim()?.removePrefix(""")?.removeSuffix(""")?.replace("\\"", """).orEmpty()
+                                                        webViewRef.value?.evaluateJavascript(js) { raw ->
+                                val cleaned = raw?.trim()
+                                    ?.removePrefix("\"")
+                                    ?.removeSuffix("\"")
+                                    ?.replace("\\\"", "\"")
+                                    ?.replace("\\/", "/")
+                                    .orEmpty()
                                 val fromDom = runCatching {
                                     val arr = org.json.JSONArray(cleaned)
                                     (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.startsWith("http") } }
