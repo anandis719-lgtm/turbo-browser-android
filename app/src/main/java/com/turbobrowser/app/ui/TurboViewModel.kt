@@ -113,6 +113,10 @@ class TurboViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun enqueueDownload(url: String, pageUrl: String?) {
+        enqueueDownload(url, null, null, null, pageUrl)
+    }
+
     fun refreshDownloadStatus(item: DownloadItem) {
         viewModelScope.launch(Dispatchers.IO) {
             val q = DownloadHelper.query(getApplication(), item.id) ?: return@launch

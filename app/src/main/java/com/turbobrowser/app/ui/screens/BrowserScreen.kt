@@ -11,7 +11,10 @@ import android.webkit.*
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -52,7 +55,8 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
     var showMenu by remember { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
-    var detectedMediaUrl by remember(tab.id) { mutableStateOf<String?>(null) }
+    val detectedMediaUrls = remember(tab.id) { mutableStateListOf<String>() }
+    var showMediaSheet by remember(tab.id) { mutableStateOf(false) }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     val store = if (incognito) vm.incognitoWebViewStore else vm.webViewStore
 
@@ -191,7 +195,7 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 loading = true
-                                detectedMediaUrl = null
+                                detectedMediaUrls.clear()
                                 if (!url.isNullOrBlank()) { urlInput = url; vm.updateTab(tab.id, url = url, incognito = incognito) }
                             }
                             override fun onPageFinished(view: WebView?, url: String?) {
@@ -200,7 +204,7 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                                 pageTitle = t.ifBlank { UrlUtils.host(u) }
                                 vm.updateTab(tab.id, title = pageTitle, url = u, incognito = incognito)
                                 vm.onPageVisited(pageTitle, u, incognito)
-                                if (isMediaPage(u) && detectedMediaUrl == null) detectedMediaUrl = u
+                                // no-op; media candidates are collected from DOM/resources
                             }
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val u = request?.url?.toString().orEmpty()
@@ -210,8 +214,9 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                             override fun onLoadResource(view: WebView?, url: String?) {
                                 super.onLoadResource(view, url)
                                 val u = url.orEmpty()
-                                if (isLikelyVideoUrl(u) && !u.contains(".googlevideo.com/")) {
-                                    detectedMediaUrl = u
+                                if (isLikelyVideoUrl(u) && !u.contains(".googlevideo.com/") && detectedMediaUrls.none { it == u }) {
+                                    detectedMediaUrls.add(0, u)
+                                    if (detectedMediaUrls.size > 20) detectedMediaUrls.removeAt(detectedMediaUrls.lastIndex)
                                 }
                             }
                         }
@@ -240,11 +245,6 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                         pageTitle = wv.title?.takeIf { it.isNotBlank() } ?: UrlUtils.host(current)
                         canBack = wv.canGoBack()
                         canForward = wv.canGoForward()
-                        detectedMediaUrl = when {
-                            isMediaPage(wv.url) -> wv.url
-                            isMediaPage(tab.url) -> tab.url
-                            else -> null
-                        }
                     }
                 }, modifier = Modifier.fillMaxSize(), update = { wv ->
                     wv.settings.javaScriptEnabled = settings.javascriptEnabled
@@ -255,55 +255,44 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                 })
 
                 val currentUrl = webViewRef.value?.url ?: tab.url
-        val showDownloadFab = isMediaPage(currentUrl) || detectedMediaUrl != null
+        val showDownloadFab = isMediaPage(currentUrl) || detectedMediaUrls.isNotEmpty()
         if (showDownloadFab) {
                     SmallFloatingActionButton(
                         onClick = {
                             val pageUrl = webViewRef.value?.url ?: tab.url
                             val js = """(function(){
                               function pick(u){ if(!u) return ''; u=''+u; if(u.indexOf('blob:')===0) return ''; if(u.indexOf('http')===0) return u; return ''; }
-                              var v=document.querySelector('video');
-                              if(v){ var u=pick(v.currentSrc)||pick(v.src); if(u) return u;
-                                var s=v.querySelector('source'); if(s){u=pick(s.src); if(u) return u;} }
-                              var a=document.querySelector('audio');
-                              if(a){ var u2=pick(a.currentSrc)||pick(a.src); if(u2) return u2;
-                                var s2=a.querySelector('source'); if(s2){u2=pick(s2.src); if(u2) return u2;} }
+                              var out=[]; function add(u){ u=pick(u); if(!u) return; if(out.indexOf(u)===-1) out.push(u); }
+                              document.querySelectorAll('video').forEach(function(v){ add(v.currentSrc); add(v.src); v.querySelectorAll('source').forEach(function(s){ add(s.src); }); });
+                              document.querySelectorAll('audio').forEach(function(a){ add(a.currentSrc); add(a.src); a.querySelectorAll('source').forEach(function(s){ add(s.src); }); });
                               var og=document.querySelector('meta[property="og:video:secure_url"]')||document.querySelector('meta[property="og:video:url"]')||document.querySelector('meta[property="og:video"]');
-                              if(og){ var m=pick(og.getAttribute('content')); if(m) return m; }
-                              return '';
+                              if(og) add(og.getAttribute('content'));
+                              return JSON.stringify(out.slice(0,15));
                             })()"""
                             webViewRef.value?.evaluateJavascript(js) { raw ->
-                                val cleaned = raw?.trim()?.removePrefix(""")?.removeSuffix(""")?.replace("\\/", "/").orEmpty()
-                                val src = cleaned.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                                val sniffed = detectedMediaUrl?.takeIf { isDirectMediaUrl(it) && !it.contains(".googlevideo.com/") }
-                                val direct = when {
-                                    isDirectMediaUrl(src) -> src
-                                    isDirectMediaUrl(sniffed) -> sniffed
-                                    isDirectMediaUrl(pageUrl) -> pageUrl
-                                    else -> null
-                                }
+                                val cleaned = raw?.trim()?.removePrefix(""")?.removeSuffix(""")?.replace("\\"", """).orEmpty()
+                                val fromDom = runCatching {
+                                    val arr = org.json.JSONArray(cleaned)
+                                    (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.startsWith("http") } }
+                                }.getOrDefault(emptyList())
+                                val candidates = (fromDom + detectedMediaUrls + listOf(pageUrl))
+                                    .filter { isDirectMediaUrl(it) && !it.contains(".googlevideo.com/") }
+                                    .distinct()
                                 when {
-                                    direct != null -> {
-                                        vm.enqueueDownload(direct, webViewRef.value?.settings?.userAgentString, null, null, pageUrl)
+                                    candidates.size == 1 -> {
+                                        vm.enqueueDownload(candidates.first(), webViewRef.value?.settings?.userAgentString, null, null, pageUrl)
                                         Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+                                    }
+                                    candidates.size > 1 -> {
+                                        detectedMediaUrls.clear(); detectedMediaUrls.addAll(candidates)
+                                        showMediaSheet = true
                                     }
                                     isProtectedStreamingSite(pageUrl) -> {
                                         Toast.makeText(context, "YouTube direct download is not supported in Turbo Browser. Use MediaSave for YouTube.", Toast.LENGTH_LONG).show()
                                     }
                                     else -> {
-                                        Toast.makeText(context, "No direct media file found. If the site provides a download link, tap it. (YouTube not supported here; other platforms need a direct media URL)", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, "No direct media file found. If the site gives a download button/link, use that. (Other platforms work only when a direct media file is exposed)", Toast.LENGTH_LONG).show()
                                     }
-                                }
-                            } ?: run {
-                                val sniffed = detectedMediaUrl?.takeIf { isDirectMediaUrl(it) }
-                                if (isDirectMediaUrl(sniffed)) {
-                                    vm.enqueueDownload(sniffed!!, webViewRef.value?.settings?.userAgentString, null, null, pageUrl)
-                                    Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
-                                } else if (isDirectMediaUrl(pageUrl)) {
-                                    vm.enqueueDownload(pageUrl, null, null, null, pageUrl)
-                                    Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "No direct downloadable media found.", Toast.LENGTH_LONG).show()
                                 }
                             }
                         },
@@ -314,6 +303,32 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                         Icon(Icons.Filled.Download, contentDescription = "Download media")
                     }
                 }
+
+        if (showMediaSheet && detectedMediaUrls.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { showMediaSheet = false },
+                confirmButton = { TextButton(onClick = { showMediaSheet = false }) { Text("Close") } },
+                title = { Text("Select media to download") },
+                text = {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(detectedMediaUrls) { mediaUrl ->
+                            val name = mediaUrl.substringAfterLast('/').substringBefore('?').ifBlank { "media_file" }
+                            Surface(shape = RoundedCornerShape(10.dp), color = Surface2, modifier = Modifier.fillMaxWidth().clickable {
+                                val pageUrl = webViewRef.value?.url ?: tab.url
+                                vm.enqueueDownload(mediaUrl, webViewRef.value?.settings?.userAgentString, null, null, pageUrl)
+                                Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+                                showMediaSheet = false
+                            }) {
+                                Column(Modifier.padding(10.dp)) {
+                                    Text(name, color = TextPrimary, maxLines = 1)
+                                    Text(mediaUrl, color = TextMuted, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+        }
             }
         }
     }
