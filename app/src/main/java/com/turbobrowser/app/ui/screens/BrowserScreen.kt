@@ -151,7 +151,7 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                         this.settings.setSupportMultipleWindows(false)
                         this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         this.settings.mediaPlaybackRequiresUserGesture = false
-                        this.settings.userAgentString = if (settings.desktopMode) desktopUa() else settings.userAgentString
+                        this.settings.userAgentString = if (settings.desktopMode) desktopUa() else this.settings.userAgentString
                         this.settings.textZoom = settings.textSize
                         CookieManager.getInstance().setAcceptCookie(settings.cookiesEnabled)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, settings.cookiesEnabled)
