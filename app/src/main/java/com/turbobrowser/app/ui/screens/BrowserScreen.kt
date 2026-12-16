@@ -52,7 +52,17 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
     var showMenu by remember { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
+    var detectedMediaUrl by remember(tab.id) { mutableStateOf<String?>(null) }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    val store = if (incognito) vm.incognitoWebViewStore else vm.webViewStore
+
+    fun isMediaPage(url: String?): Boolean {
+        val u = (url ?: "").lowercase()
+        return u.contains("youtube.com/watch") || u.contains("youtu.be/") || u.contains("youtube.com/shorts/") ||
+                u.contains("/video") || u.contains("facebook.com/reel") || u.contains("instagram.com/reel") ||
+                u.contains("instagram.com/p/") || u.endsWith(".mp4") || u.endsWith(".mp3") || u.endsWith(".m4a") ||
+                u.endsWith(".webm")
+    }
 
     fun load(input: String) {
         val target = UrlUtils.normalizeOrSearch(input, settings.searchEngine)
@@ -63,15 +73,6 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
             urlInput = finalUrl
             vm.updateTab(tab.id, url = finalUrl, title = UrlUtils.host(finalUrl), incognito = incognito)
             webViewRef.value?.loadUrl(finalUrl)
-        }
-    }
-
-    LaunchedEffect(tab.url) {
-        val wv = webViewRef.value ?: return@LaunchedEffect
-        val current = wv.url
-        if (tab.url != "turbo:home" && tab.url.isNotBlank() && current != tab.url) {
-            urlInput = tab.url
-            wv.loadUrl(tab.url)
         }
     }
 
@@ -138,7 +139,7 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                 HomeInBrowser(onOpen = { load(it) })
             } else {
                 AndroidView(factory = { ctx ->
-                    WebView(ctx).apply {
+                    (store[tab.id] ?: WebView(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                         this.settings.javaScriptEnabled = settings.javascriptEnabled
                         this.settings.domStorageEnabled = true
@@ -150,13 +151,15 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                         this.settings.setSupportMultipleWindows(false)
                         this.settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         this.settings.mediaPlaybackRequiresUserGesture = false
-                        this.settings.userAgentString = if (settings.desktopMode) desktopUa() else null
+                        this.settings.userAgentString = if (settings.desktopMode) desktopUa() else settings.userAgentString
                         this.settings.textZoom = settings.textSize
                         CookieManager.getInstance().setAcceptCookie(settings.cookiesEnabled)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, settings.cookiesEnabled)
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                loading = true; if (!url.isNullOrBlank()) { urlInput = url; vm.updateTab(tab.id, url = url, incognito = incognito) }
+                                loading = true
+                                detectedMediaUrl = null
+                                if (!url.isNullOrBlank()) { urlInput = url; vm.updateTab(tab.id, url = url, incognito = incognito) }
                             }
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 loading = false; canBack = canGoBack(); canForward = canGoForward()
@@ -164,6 +167,7 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                                 pageTitle = t.ifBlank { UrlUtils.host(u) }
                                 vm.updateTab(tab.id, title = pageTitle, url = u, incognito = incognito)
                                 vm.onPageVisited(pageTitle, u, incognito)
+                                if (isMediaPage(u)) detectedMediaUrl = u
                             }
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val u = request?.url?.toString().orEmpty()
@@ -176,19 +180,59 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                             override fun onReceivedTitle(view: WebView?, title: String?) { if (!title.isNullOrBlank()) { pageTitle = title; vm.updateTab(tab.id, title = title, incognito = incognito) } }
                         }
                         setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                            vm.enqueueDownload(url, userAgent, contentDisposition, mimeType, this.url)
+                            val page = this.url
+                            vm.enqueueDownload(url, userAgent, contentDisposition, mimeType, page)
                             Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
                         }
-                        if (tab.url != "turbo:home") loadUrl(tab.url)
-                        webViewRef.value = this
+                        store[tab.id] = this
+                        if (tab.url != "turbo:home" && this.url.isNullOrBlank()) loadUrl(tab.url)
+                    }).also { wv ->
+                        (wv.parent as? ViewGroup)?.removeView(wv)
+                        webViewRef.value = wv
+                        // Reattach: do NOT reload. Only load if it has no page yet.
+                        if (wv.url.isNullOrBlank() && tab.url != "turbo:home") wv.loadUrl(tab.url)
+                        val current = wv.url ?: tab.url
+                        urlInput = if (current == "turbo:home") "" else current
+                        pageTitle = wv.title?.takeIf { it.isNotBlank() } ?: UrlUtils.host(current)
+                        canBack = wv.canGoBack()
+                        canForward = wv.canGoForward()
+                        detectedMediaUrl = when {
+                            isMediaPage(wv.url) -> wv.url
+                            isMediaPage(tab.url) -> tab.url
+                            else -> null
+                        }
                     }
                 }, modifier = Modifier.fillMaxSize(), update = { wv ->
                     wv.settings.javaScriptEnabled = settings.javascriptEnabled
-                    wv.settings.userAgentString = if (settings.desktopMode) desktopUa() else null
+                    wv.settings.userAgentString = if (settings.desktopMode) desktopUa() else wv.settings.userAgentString
                     CookieManager.getInstance().setAcceptCookie(settings.cookiesEnabled)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(wv, settings.cookiesEnabled)
                     wv.settings.textZoom = settings.textSize
                 })
+
+                if (isMediaPage(webViewRef.value?.url ?: tab.url) || detectedMediaUrl != null) {
+                    SmallFloatingActionButton(
+                        onClick = {
+                            val pageUrl = webViewRef.value?.url ?: tab.url
+                            // Try to extract direct media src from DOM (video/audio/currentSrc). Fallback to page URL.
+                            val js = "(function(){var v=document.querySelector('video'); if(v){return v.currentSrc||v.src||'';} var a=document.querySelector('audio'); if(a){return a.currentSrc||a.src||'';} return '';})()"
+                            webViewRef.value?.evaluateJavascript(js) { raw ->
+                                val src = raw?.trim('"')?.takeIf { it.startsWith("http") }
+                                val target = src ?: pageUrl
+                                vm.enqueueDownload(target, webViewRef.value?.settings?.userAgentString, null, null, pageUrl)
+                                Toast.makeText(context, if (src != null) "Media download started" else "Page download started (direct media may need authorized link)", Toast.LENGTH_SHORT).show()
+                            } ?: run {
+                                vm.enqueueDownload(pageUrl, null, null, null, pageUrl)
+                                Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                        containerColor = Primary,
+                        contentColor = Color.White
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = "Download media")
+                    }
+                }
             }
         }
     }

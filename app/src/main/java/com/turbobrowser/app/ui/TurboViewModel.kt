@@ -22,6 +22,9 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 class TurboViewModel(application: Application) : AndroidViewModel(application) {
+    // Keep WebView instances so tab state survives navigation (Downloads/Settings etc.)
+    val webViewStore = mutableMapOf<String, android.webkit.WebView>()
+    val incognitoWebViewStore = mutableMapOf<String, android.webkit.WebView>()
     private val app = application as TurboApp
     private val container = app.container
 
