@@ -60,8 +60,30 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
         val u = (url ?: "").lowercase()
         return u.contains("youtube.com/watch") || u.contains("youtu.be/") || u.contains("youtube.com/shorts/") ||
                 u.contains("/video") || u.contains("facebook.com/reel") || u.contains("instagram.com/reel") ||
-                u.contains("instagram.com/p/") || u.endsWith(".mp4") || u.endsWith(".mp3") || u.endsWith(".m4a") ||
-                u.endsWith(".webm")
+                u.contains("instagram.com/p/") || u.contains("dailymotion.com/video") || u.contains("vimeo.com/") ||
+                u.endsWith(".mp4") || u.endsWith(".mp3") || u.endsWith(".m4a") || u.endsWith(".webm") ||
+                u.endsWith(".pdf") || u.endsWith(".apk") || u.endsWith(".zip")
+    }
+
+    fun isDirectMediaUrl(url: String?): Boolean {
+        val u = (url ?: "").lowercase()
+        if (!(u.startsWith("http://") || u.startsWith("https://"))) return false
+        if (u.startsWith("blob:")) return false
+        val ext = listOf(".mp4", ".m4a", ".mp3", ".webm", ".mkv", ".wav", ".ogg", ".aac", ".flac", ".pdf", ".zip", ".apk", ".jpg", ".jpeg", ".png", ".webp", ".gif")
+        if (ext.any { u.substringBefore('?').substringBefore('#').endsWith(it) }) return true
+        // common direct media CDNs (not watch pages)
+        if (u.contains("googlevideo.com/") || u.contains(".cdninstagram.com/") || u.contains("fbcdn.net/")) return true
+        return false
+    }
+
+    fun isProtectedStreamingSite(url: String?): Boolean {
+        val u = (url ?: "").lowercase()
+        return u.contains("youtube.com/watch") || u.contains("youtu.be/") || u.contains("youtube.com/shorts/") ||
+                u.contains("music.youtube.com/") ||
+                (u.contains("instagram.com/") && !isDirectMediaUrl(u)) ||
+                (u.contains("facebook.com/") && !isDirectMediaUrl(u)) ||
+                u.contains("netflix.com/") || u.contains("hotstar.com/") || u.contains("primevideo.com/") ||
+                u.contains("sonyliv.com/")
     }
 
     fun load(input: String) {
@@ -181,8 +203,12 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                         }
                         setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                             val page = this.url
-                            vm.enqueueDownload(url, userAgent, contentDisposition, mimeType, page)
-                            Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+                            if (url.startsWith("blob:")) {
+                                Toast.makeText(context, "Blob/streaming media can't be downloaded directly from this page.", Toast.LENGTH_LONG).show()
+                            } else {
+                                vm.enqueueDownload(url, userAgent, contentDisposition, mimeType, page)
+                                Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+                            }
                         }
                         store[tab.id] = this
                         if (tab.url != "turbo:home" && this.url.isNullOrBlank()) loadUrl(tab.url)
@@ -214,16 +240,49 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                     SmallFloatingActionButton(
                         onClick = {
                             val pageUrl = webViewRef.value?.url ?: tab.url
-                            // Try to extract direct media src from DOM (video/audio/currentSrc). Fallback to page URL.
-                            val js = "(function(){var v=document.querySelector('video'); if(v){return v.currentSrc||v.src||'';} var a=document.querySelector('audio'); if(a){return a.currentSrc||a.src||'';} return '';})()"
+                            // Try to extract direct media src from DOM (video/audio/source/currentSrc).
+                            val js = """(function(){
+                              function pick(u){ if(!u) return ''; u=''+u; if(u.indexOf('http')===0) return u; return ''; }
+                              var v=document.querySelector('video');
+                              if(v){ var u=pick(v.currentSrc)||pick(v.src); if(u) return u;
+                                var s=v.querySelector('source'); if(s){u=pick(s.src); if(u) return u;} }
+                              var a=document.querySelector('audio');
+                              if(a){ var u2=pick(a.currentSrc)||pick(a.src); if(u2) return u2;
+                                var s2=a.querySelector('source'); if(s2){u2=pick(s2.src); if(u2) return u2;} }
+                              var og=document.querySelector('meta[property="og:video"]')||document.querySelector('meta[property="og:video:url"]')||document.querySelector('meta[property="og:video:secure_url"]');
+                              if(og){ var m=pick(og.getAttribute('content')); if(m) return m; }
+                              return '';
+                            })()"""
                             webViewRef.value?.evaluateJavascript(js) { raw ->
-                                val src = raw?.trim('"')?.takeIf { it.startsWith("http") }
-                                val target = src ?: pageUrl
-                                vm.enqueueDownload(target, webViewRef.value?.settings?.userAgentString, null, null, pageUrl)
-                                Toast.makeText(context, if (src != null) "Media download started" else "Page download started (direct media may need authorized link)", Toast.LENGTH_SHORT).show()
+                                val cleaned = raw?.trim()?.removePrefix(""")?.removeSuffix(""")?.replace("\\/", "/").orEmpty()
+                                val src = cleaned.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("blob:") }
+                                val direct = when {
+                                    isDirectMediaUrl(src) -> src
+                                    isDirectMediaUrl(pageUrl) -> pageUrl
+                                    else -> null
+                                }
+                                when {
+                                    direct != null -> {
+                                        vm.enqueueDownload(direct, webViewRef.value?.settings?.userAgentString, null, null, pageUrl)
+                                        Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+                                    }
+                                    src != null && src.startsWith("blob:") -> {
+                                        Toast.makeText(context, "This media uses blob/streaming playback (not a direct file). Use a direct media link or MediaSave for YouTube/IG/FB.", Toast.LENGTH_LONG).show()
+                                    }
+                                    isProtectedStreamingSite(pageUrl) -> {
+                                        Toast.makeText(context, "This platform uses protected streaming. Direct download unavailable in browser. Use an authorized direct link or MediaSave for YouTube/IG/FB.", Toast.LENGTH_LONG).show()
+                                    }
+                                    else -> {
+                                        Toast.makeText(context, "No direct downloadable media found on this page.", Toast.LENGTH_LONG).show()
+                                    }
+                                }
                             } ?: run {
-                                vm.enqueueDownload(pageUrl, null, null, null, pageUrl)
-                                Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+                                if (isDirectMediaUrl(pageUrl)) {
+                                    vm.enqueueDownload(pageUrl, null, null, null, pageUrl)
+                                    Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "No direct downloadable media found.", Toast.LENGTH_LONG).show()
+                                }
                             }
                         },
                         modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
