@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
 package com.turbobrowser.app.ui.screens
 
 import androidx.compose.foundation.background
