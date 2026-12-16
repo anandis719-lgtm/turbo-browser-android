@@ -69,21 +69,32 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
         val u = (url ?: "").lowercase()
         if (!(u.startsWith("http://") || u.startsWith("https://"))) return false
         if (u.startsWith("blob:")) return false
+        val clean = u.substringBefore('?').substringBefore('#')
         val ext = listOf(".mp4", ".m4a", ".mp3", ".webm", ".mkv", ".wav", ".ogg", ".aac", ".flac", ".pdf", ".zip", ".apk", ".jpg", ".jpeg", ".png", ".webp", ".gif")
-        if (ext.any { u.substringBefore('?').substringBefore('#').endsWith(it) }) return true
-        // common direct media CDNs (not watch pages)
-        if (u.contains("googlevideo.com/") || u.contains(".cdninstagram.com/") || u.contains("fbcdn.net/")) return true
+        if (ext.any { clean.endsWith(it) }) return true
+        // common direct media CDNs / patterns
+        if (u.contains("googlevideo.com/videoplayback")) return true
+        if (u.contains(".cdninstagram.com/")) return true
+        if (u.contains("fbcdn.net/") && (u.contains(".mp4") || u.contains("video"))) return true
+        if (u.contains("video.twimg.com/") || u.contains("twimg.com/ext_tw_video")) return true
+        if (u.contains("/video/") && (u.contains(".mp4") || u.contains("mime=video"))) return true
         return false
+    }
+
+    fun isLikelyVideoUrl(url: String?): Boolean {
+        val u = (url ?: "").lowercase()
+        val clean = u.substringBefore('?').substringBefore('#')
+        return clean.endsWith(".mp4") || clean.endsWith(".webm") || clean.endsWith(".mkv") || clean.endsWith(".m4a") || clean.endsWith(".mp3") ||
+                u.contains(".cdninstagram.com/") || (u.contains("fbcdn.net/") && u.contains("video")) ||
+                u.contains("video.twimg.com/") || u.contains("twimg.com/ext_tw_video") ||
+                (u.contains("mime=video") && u.contains("http"))
     }
 
     fun isProtectedStreamingSite(url: String?): Boolean {
         val u = (url ?: "").lowercase()
+        // YouTube is intentionally excluded from direct-download support in Turbo Browser.
         return u.contains("youtube.com/watch") || u.contains("youtu.be/") || u.contains("youtube.com/shorts/") ||
-                u.contains("music.youtube.com/") ||
-                (u.contains("instagram.com/") && !isDirectMediaUrl(u)) ||
-                (u.contains("facebook.com/") && !isDirectMediaUrl(u)) ||
-                u.contains("netflix.com/") || u.contains("hotstar.com/") || u.contains("primevideo.com/") ||
-                u.contains("sonyliv.com/")
+                u.contains("music.youtube.com/")
     }
 
     fun load(input: String) {
@@ -189,12 +200,19 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                                 pageTitle = t.ifBlank { UrlUtils.host(u) }
                                 vm.updateTab(tab.id, title = pageTitle, url = u, incognito = incognito)
                                 vm.onPageVisited(pageTitle, u, incognito)
-                                if (isMediaPage(u)) detectedMediaUrl = u
+                                if (isMediaPage(u) && detectedMediaUrl == null) detectedMediaUrl = u
                             }
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val u = request?.url?.toString().orEmpty()
                                 if (u.startsWith("http://") || u.startsWith("https://")) return false
                                 return runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))); true }.getOrDefault(true)
+                            }
+                            override fun onLoadResource(view: WebView?, url: String?) {
+                                super.onLoadResource(view, url)
+                                val u = url.orEmpty()
+                                if (isLikelyVideoUrl(u) && !u.contains(".googlevideo.com/")) {
+                                    detectedMediaUrl = u
+                                }
                             }
                         }
                         webChromeClient = object : WebChromeClient() {
@@ -236,28 +254,31 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                     wv.settings.textZoom = settings.textSize
                 })
 
-                if (isMediaPage(webViewRef.value?.url ?: tab.url) || detectedMediaUrl != null) {
+                val currentUrl = webViewRef.value?.url ?: tab.url
+        val showDownloadFab = isMediaPage(currentUrl) || detectedMediaUrl != null
+        if (showDownloadFab) {
                     SmallFloatingActionButton(
                         onClick = {
                             val pageUrl = webViewRef.value?.url ?: tab.url
-                            // Try to extract direct media src from DOM (video/audio/source/currentSrc).
                             val js = """(function(){
-                              function pick(u){ if(!u) return ''; u=''+u; if(u.indexOf('http')===0) return u; return ''; }
+                              function pick(u){ if(!u) return ''; u=''+u; if(u.indexOf('blob:')===0) return ''; if(u.indexOf('http')===0) return u; return ''; }
                               var v=document.querySelector('video');
                               if(v){ var u=pick(v.currentSrc)||pick(v.src); if(u) return u;
                                 var s=v.querySelector('source'); if(s){u=pick(s.src); if(u) return u;} }
                               var a=document.querySelector('audio');
                               if(a){ var u2=pick(a.currentSrc)||pick(a.src); if(u2) return u2;
                                 var s2=a.querySelector('source'); if(s2){u2=pick(s2.src); if(u2) return u2;} }
-                              var og=document.querySelector('meta[property="og:video"]')||document.querySelector('meta[property="og:video:url"]')||document.querySelector('meta[property="og:video:secure_url"]');
+                              var og=document.querySelector('meta[property="og:video:secure_url"]')||document.querySelector('meta[property="og:video:url"]')||document.querySelector('meta[property="og:video"]');
                               if(og){ var m=pick(og.getAttribute('content')); if(m) return m; }
                               return '';
                             })()"""
                             webViewRef.value?.evaluateJavascript(js) { raw ->
                                 val cleaned = raw?.trim()?.removePrefix(""")?.removeSuffix(""")?.replace("\\/", "/").orEmpty()
-                                val src = cleaned.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("blob:") }
+                                val src = cleaned.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                                val sniffed = detectedMediaUrl?.takeIf { isDirectMediaUrl(it) && !it.contains(".googlevideo.com/") }
                                 val direct = when {
                                     isDirectMediaUrl(src) -> src
+                                    isDirectMediaUrl(sniffed) -> sniffed
                                     isDirectMediaUrl(pageUrl) -> pageUrl
                                     else -> null
                                 }
@@ -266,18 +287,19 @@ fun BrowserScreen(vm: TurboViewModel, nav: NavController, incognito: Boolean) {
                                         vm.enqueueDownload(direct, webViewRef.value?.settings?.userAgentString, null, null, pageUrl)
                                         Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
                                     }
-                                    src != null && src.startsWith("blob:") -> {
-                                        Toast.makeText(context, "This media uses blob/streaming playback (not a direct file). Use a direct media link or MediaSave for YouTube/IG/FB.", Toast.LENGTH_LONG).show()
-                                    }
                                     isProtectedStreamingSite(pageUrl) -> {
-                                        Toast.makeText(context, "This platform uses protected streaming. Direct download unavailable in browser. Use an authorized direct link or MediaSave for YouTube/IG/FB.", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, "YouTube direct download is not supported in Turbo Browser. Use MediaSave for YouTube.", Toast.LENGTH_LONG).show()
                                     }
                                     else -> {
-                                        Toast.makeText(context, "No direct downloadable media found on this page.", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, "No direct media file found. If the site provides a download link, tap it. (YouTube not supported here; other platforms need a direct media URL)", Toast.LENGTH_LONG).show()
                                     }
                                 }
                             } ?: run {
-                                if (isDirectMediaUrl(pageUrl)) {
+                                val sniffed = detectedMediaUrl?.takeIf { isDirectMediaUrl(it) }
+                                if (isDirectMediaUrl(sniffed)) {
+                                    vm.enqueueDownload(sniffed!!, webViewRef.value?.settings?.userAgentString, null, null, pageUrl)
+                                    Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+                                } else if (isDirectMediaUrl(pageUrl)) {
                                     vm.enqueueDownload(pageUrl, null, null, null, pageUrl)
                                     Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
                                 } else {
