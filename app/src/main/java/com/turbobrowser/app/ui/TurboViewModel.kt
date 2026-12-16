@@ -57,6 +57,8 @@ class TurboViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun closeTab(id: String, incognito: Boolean = false) {
         val list = if (incognito) _incognitoTabs.value else _tabs.value
+        val store = if (incognito) incognitoWebViewStore else webViewStore
+        store.remove(id)?.let { runCatching { it.stopLoading(); it.destroy() } }
         if (list.size <= 1) {
             val replacement = TabState(title = "Home", url = "turbo:home", isIncognito = incognito)
             if (incognito) { _incognitoTabs.value = listOf(replacement); _currentIncognitoTabId.value = replacement.id }
